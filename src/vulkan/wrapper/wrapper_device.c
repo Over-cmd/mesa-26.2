@@ -4043,10 +4043,12 @@ struct wrapper_bcn_pc {
    uint32_t astc8, bc_bx, bc_by;
 };
 
-/* Defina WRAPPER_BCN_SHADER_V2=1 SOLO cuando wrapper_bcn_spv.h se haya regenerado con bc_to_astc.comp (versión con BC2..BC5,
- * atajo de bloque opaco y codificador RG de doble plano para BC5). Con 0 el comportamiento es el de antes. */
+/* WRAPPER_BCN_SHADER_V2 = 1 cuando wrapper_bcn_spv.h se genera con bc_to_astc.comp (BC2..BC5, atajo de bloque opaco y
+ * codificador RG de doble plano para BC5). El wrapper_bcn_spv.h actual del repositorio ES de esa versión (se comprobó
+ * ejecutando el SPIR-V contra la referencia), por eso el valor por defecto es 1. Póngalo a 0 SOLO si vuelve a un
+ * wrapper_bcn_spv.h antiguo que únicamente soporte BC1 y BC7. */
 #ifndef WRAPPER_BCN_SHADER_V2
-#define WRAPPER_BCN_SHADER_V2 0
+#define WRAPPER_BCN_SHADER_V2 1
 #endif
 
 /* Shader format id for a BC format, or -1 if the GPU shader can't decode it
@@ -5305,11 +5307,10 @@ wrapper_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
 static void
 wrapper_free_staging_list(struct wrapper_device *device, struct list_head *pending)
 {
-   struct wrapper_buffer *wb;
-
-   list_for_each_entry_safe(struct wrapper_buffer, wb, pending, link) {
-      if (!wb)
-         continue;
+   struct wrapper_buffer *wb, *next;
+   
+   list_for_each_entry_safe(struct wrapper_buffer, wb, next, pending, link) {
+      if (!wb) continue;
       VkDeviceMemory memory = wb->memory;
       if (wb->desc_pool)
          device->dispatch_table.DestroyDescriptorPool(device->dispatch_handle,
