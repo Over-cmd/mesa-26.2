@@ -5307,9 +5307,9 @@ wrapper_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
 static void
 wrapper_free_staging_list(struct wrapper_device *device, struct list_head *pending)
 {
-   struct wrapper_buffer *wb, *next;
+   struct wrapper_buffer *wb;
    
-   list_for_each_entry_safe(struct wrapper_buffer, wb, next, pending, link) {
+   list_for_each_entry_safe(struct wrapper_buffer, wb, pending, link) {
       if (!wb) continue;
       VkDeviceMemory memory = wb->memory;
       if (wb->desc_pool)
@@ -5368,168 +5368,176 @@ VKAPI_ATTR VkResult VKAPI_CALL
 wrapper_GetFenceStatus(VkDevice _device, VkFence fence)
 {
    VK_FROM_HANDLE(wrapper_device, device, _device);
-   VkResult res = device->dispatch_table.GetFenceStatus(device->dispatch_handle, fence);
-   if (res == VK_SUCCESS && device->physical->emulate_bcn >= 2)
-      wrapper_release_staging(device, get_wrapper_fence_from_handle(device, fence));
+   VkResult res = device->dispatch_table.GetFenceStatus(device->dispatch_handle,
+                                                        fence);
+   if (res == VK_SUCCESS && device->physical->emulate_bcn >= 2) {
+      struct wrapper_fence *wf = get_wrapper_fence_from_handle(device, fence);
+      if (wf)
+         wrapper_release_staging(device, wf);
+   }
    return res;
 }
 
 VKAPI_ATTR void VKAPI_CALL
-wrapper_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
+wrapper_DestroyDevice(VkDevice _device,
+                      const VkAllocationCallbacks* pAllocator)
 {
    VK_FROM_HANDLE(wrapper_device, device, _device);
-   struct list_head pending_staging;
-   list_inithead(&pending_staging);
+
+   if (!device)
+      return;
 
    wrapper_query_reset_finish(device);
 
+   if (device->bcn_gpu_state == 1) {
+      const struct vk_device_dispatch_table *dt = &device->dispatch_table;
+      VkDevice dev = device->dispatch_handle;
+      if (device->bcn_pipeline)
+         dt->DestroyPipeline(dev, device->bcn_pipeline, NULL);
+      if (device->bcn_pipe_layout)
+         dt->DestroyPipelineLayout(dev, device->bcn_pipe_layout, NULL);
+      if (device->bcn_set_layout)
+         dt->DestroyDescriptorSetLayout(dev, device->bcn_set_layout, NULL);
+      if (device->bcn_shader)
+         dt->DestroyShaderModule(dev, device->bcn_shader, NULL);
+   }
+
+   simple_mtx_lock(&device->bcn_gpu_mutex);
+   device->bcn_gpu_inflight = 0;
+   simple_mtx_unlock(&device->bcn_gpu_mutex);
+
+   if (device->null_sampler)
+      device->dispatch_table.DestroySampler(device->dispatch_handle,
+                                            device->null_sampler, NULL);
+   if (device->null_image_view)
+      device->dispatch_table.DestroyImageView(device->dispatch_handle,
+                                              device->null_image_view, NULL);
+   if (device->null_image)
+      device->dispatch_table.DestroyImage(device->dispatch_handle,
+                                          device->null_image, NULL);
+   if (device->null_image_memory)
+      device->dispatch_table.FreeMemory(device->dispatch_handle,
+                                        device->null_image_memory, NULL);
+   if (device->null_buffer)
+      device->dispatch_table.DestroyBuffer(device->dispatch_handle,
+                                           device->null_buffer, NULL);
+   if (device->null_buffer_memory)
+      device->dispatch_table.FreeMemory(device->dispatch_handle,
+                                        device->null_buffer_memory, NULL);
+
+   simple_mtx_destroy(&device->bcn_gpu_mutex);
+
+   if (device->emulate_push_descriptor) {
+      hash_table_foreach(device->push_dsl_table, entry)
+         free(entry->data);
+      _mesa_hash_table_destroy(device->push_dsl_table, NULL);
+      hash_table_foreach(device->push_pl_table, entry) {
+         struct wrapper_push_pl *pl = entry->data;
+         free(pl->set_layouts);
+         free(pl);
+      }
+      _mesa_hash_table_destroy(device->push_pl_table, NULL);
+      hash_table_foreach(device->push_template_table, entry)
+         free(entry->data);
+      _mesa_hash_table_destroy(device->push_template_table, NULL);
+      simple_mtx_destroy(&device->push_mutex);
+   }
+
    simple_mtx_lock(&device->resource_mutex);
 
-   /* 1. Limpieza segura de Command Buffers y sus pools internos */
    list_for_each_entry_safe(struct wrapper_command_buffer, wcb,
                             &device->command_buffer_list, link) {
-      wrapper_cb_take_staging(wcb, &pending_staging);
-      if (wcb == NULL) continue;
-      
-      if (device->emulate_push_descriptor) {
-         struct wrapper_push_pool *p = wcb->push_pools;
-         while (p) {
-            struct wrapper_push_pool *next = p->next;
-            device->dispatch_table.DestroyDescriptorPool(device->dispatch_handle, p->pool, NULL);
-            free(p);
-            p = next;
-         }
-         wcb->push_pools = NULL;
-      }
-      
-      device->dispatch_table.FreeCommandBuffers(
-         device->dispatch_handle, wcb->pool, 1, &wcb->dispatch_handle);
-
-      list_del(&wcb->link);
-      vk_object_free(&device->vk, &device->vk.alloc, wcb);
+      wrapper_cb_release_staging(wcb);
+      wrapper_command_buffer_destroy(device, wcb);
    }
 
-   /* 2. Liberación de memoria de dispositivos */
-   list_for_each_entry_safe(struct wrapper_device_memory, mem,
-                            &device->device_memory_list, link) {
-      // wrapper_device_memory_destroy(mem); -> O su equivalente seguro si aplica
-      list_del(&mem->link);
-      vk_free(&device->vk.alloc, mem);
+   list_for_each_entry_safe(struct wrapper_fence, wf,
+                            &device->fence_list, link) {
+      wrapper_release_staging(device, wf);
+      wrapper_fence_destroy(device, wf, pAllocator);
    }
-   
-   simple_mtx_unlock(&device->resource_mutex);
-   
-   wrapper_free_staging_list(device, &pending_staging);
 
-   /* 3. Liberación de recursos principales */
-   list_for_each_entry_safe(struct wrapper_buffer, wb,
-                            &device->buffer_list, link) {
-      wrapper_buffer_destroy(device, wb, pAllocator);
-   }
    list_for_each_entry_safe(struct wrapper_image, wi,
                             &device->image_list, link) {
       wrapper_image_destroy(device, wi, pAllocator);
    }
-   list_for_each_entry_safe(struct wrapper_fence, wf,
-                            &device->fence_list, link) {
-      wrapper_fence_destroy(device, wf, pAllocator);
+
+   list_for_each_entry_safe(struct wrapper_buffer, wb,
+                            &device->buffer_list, link) {
+      wrapper_buffer_destroy(device, wb, pAllocator);
    }
 
-   /* 4. Destrucción de pipelines y vistas */
-   hash_table_u64_foreach(device->dynamic_pipeline_table, entry) {
-      struct wrapper_dynamic_pipeline *pipeline = entry.data;
-      if (pipeline->render_pass)
-         device->dispatch_table.DestroyRenderPass(device->dispatch_handle,
-                                                   pipeline->render_pass, NULL);
-      free(pipeline);
-   }
-   hash_table_u64_foreach(device->image_view_table, entry)
-      free(entry.data);
-   hash_table_u64_foreach(device->imageless_fb_table, entry)
-      free(entry.data);
-   
-   _mesa_hash_table_u64_destroy(device->dynamic_pipeline_table);
-   _mesa_hash_table_u64_destroy(device->image_view_table);
-   _mesa_hash_table_u64_destroy(device->imageless_fb_table);
+   simple_mtx_unlock(&device->resource_mutex);
 
-   /* 5. Cierre de colas y dispositivo físico en Vulkan */
-   list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
-      vk_queue_finish(queue);
-      vk_free2(&device->vk.alloc, pAllocator, queue);
-   }
-   if (device->dispatch_handle != VK_NULL_HANDLE) {
-      device->dispatch_table.DestroyDevice(device->dispatch_handle, pAllocator);
-   }
+   hash_table_foreach(device->image_view_table, entry)
+      free(entry->data);
+   _mesa_hash_table_destroy(device->image_view_table, NULL);
 
-   /* 6. Limpieza de descriptores push emulados */
-   if (device->emulate_push_descriptor) {
-      hash_table_u64_foreach(device->push_dsl_table, e)
-         free(e.data);
-      hash_table_u64_foreach(device->push_pl_table, e) {
-         struct wrapper_push_pl *r = e.data;
-         free(r->set_layouts);
-         free(r);
-      }
-      hash_table_u64_foreach(device->push_template_table, e)
-         free(e.data);
-      _mesa_hash_table_u64_destroy(device->push_dsl_table);
-      _mesa_hash_table_u64_destroy(device->push_pl_table);
-      _mesa_hash_table_u64_destroy(device->push_template_table);
-   }
+   hash_table_foreach(device->imageless_fb_table, entry)
+      free(entry->data);
+   _mesa_hash_table_destroy(device->imageless_fb_table, NULL);
 
-   /* 7. Destrucción única de tablas hash principales (SIN DUPLICADOS) */
-   _mesa_hash_table_u64_destroy(device->image_table);
-   _mesa_hash_table_u64_destroy(device->buffer_table);
-   _mesa_hash_table_u64_destroy(device->fence_table);
-
-   /* 8. Destrucción de mutexes y dispositivo final */
-   if (device->emulate_push_descriptor) {
-      simple_mtx_destroy(&device->push_mutex);
+   hash_table_foreach(device->dynamic_pipeline_table, entry) {
+      struct wrapper_dynamic_pipeline *dyn = entry->data;
+      device->dispatch_table.DestroyRenderPass(device->dispatch_handle,
+                                                dyn->render_pass, NULL);
+      free(dyn);
    }
-   simple_mtx_destroy(&device->bcn_gpu_mutex);
+   _mesa_hash_table_destroy(device->dynamic_pipeline_table, NULL);
+
+   _mesa_hash_table_destroy(device->image_table, NULL);
+   _mesa_hash_table_destroy(device->buffer_table, NULL);
+   _mesa_hash_table_destroy(device->fence_table, NULL);
+
    simple_mtx_destroy(&device->resource_mutex);
    simple_mtx_destroy(&device->query_reset_mutex);
-   
+
    vk_device_finish(&device->vk);
+   device->dispatch_table.DestroyDevice(device->dispatch_handle, pAllocator);
    vk_free2(&device->vk.alloc, pAllocator, device);
-}
-   
-static uint64_t
-unwrap_device_object(VkObjectType objectType,
-                     uint64_t objectHandle)
-{
-   switch(objectType) {
-   case VK_OBJECT_TYPE_DEVICE:
-      return (uint64_t)(uintptr_t)wrapper_device_from_handle((VkDevice)(uintptr_t)objectHandle)->dispatch_handle;
-   case VK_OBJECT_TYPE_QUEUE:
-      return (uint64_t)(uintptr_t)wrapper_queue_from_handle((VkQueue)(uintptr_t)objectHandle)->dispatch_handle;
-   case VK_OBJECT_TYPE_COMMAND_BUFFER:
-      return (uint64_t)(uintptr_t)wrapper_command_buffer_from_handle((VkCommandBuffer)(uintptr_t)objectHandle)->dispatch_handle;
-   default:
-      return objectHandle;
-   }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
-wrapper_SetPrivateData(VkDevice _device, VkObjectType objectType,
-                       uint64_t objectHandle,
-                       VkPrivateDataSlot privateDataSlot,
-                       uint64_t data) {
+wrapper_SignalSemaphore(VkDevice _device,
+                        const VkSemaphoreSignalInfo *pSignalInfo)
+{
    VK_FROM_HANDLE(wrapper_device, device, _device);
-
-   uint64_t object_handle = unwrap_device_object(objectType, objectHandle);
-   return device->dispatch_table.SetPrivateData(device->dispatch_handle,
-      objectType, object_handle, privateDataSlot, data);
+   if (device->dispatch_table.SignalSemaphore)
+      return device->dispatch_table.SignalSemaphore(device->dispatch_handle,
+                                                    pSignalInfo);
+   return device->dispatch_table.SignalSemaphoreKHR(device->dispatch_handle,
+                                                    pSignalInfo);
 }
 
-VKAPI_ATTR void VKAPI_CALL
-wrapper_GetPrivateData(VkDevice _device, VkObjectType objectType,
-                       uint64_t objectHandle,
-                       VkPrivateDataSlot privateDataSlot,
-                       uint64_t* pData) {
+VKAPI_ATTR VkResult VKAPI_CALL
+wrapper_GetSemaphoreCounterValue(VkDevice _device, VkSemaphore semaphore,
+                                 uint64_t *pValue)
+{
    VK_FROM_HANDLE(wrapper_device, device, _device);
+   if (device->dispatch_table.GetSemaphoreCounterValue)
+      return device->dispatch_table.GetSemaphoreCounterValue(
+         device->dispatch_handle, semaphore, pValue);
+   return device->dispatch_table.GetSemaphoreCounterValueKHR(
+      device->dispatch_handle, semaphore, pValue);
+}
 
-   uint64_t object_handle = unwrap_device_object(objectType, objectHandle);
-   return device->dispatch_table.GetPrivateData(device->dispatch_handle,
-      objectType, object_handle, privateDataSlot, pData);
+VKAPI_ATTR VkResult VKAPI_CALL
+wrapper_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
+                       uint64_t timeout)
+{
+   VK_FROM_HANDLE(wrapper_device, device, _device);
+   if (device->dispatch_table.WaitSemaphores)
+      return device->dispatch_table.WaitSemaphores(device->dispatch_handle,
+                                                   pWaitInfo, timeout);
+   return device->dispatch_table.WaitSemaphoresKHR(device->dispatch_handle,
+                                                   pWaitInfo, timeout);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+wrapper_QueueBindSparse(VkQueue _queue, uint32_t bindInfoCount,
+                        const VkBindSparseInfo* pBindInfo, VkFence fence)
+{
+   VK_FROM_HANDLE(wrapper_queue, queue, _queue);
+   return queue->device->dispatch_table.QueueBindSparse(
+      queue->dispatch_handle, bindInfoCount, pBindInfo, fence);
 }
