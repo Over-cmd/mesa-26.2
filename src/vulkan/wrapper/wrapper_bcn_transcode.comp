@@ -341,24 +341,47 @@ void decode_bc7(uint w0) {
 
 uint apal[8];
 
+/* BC4/BC5 con las fórmulas de punto fijo de bcdec (el wrapper compila bcdec con BCDEC_BC4BC5_PRECISE). Con 1 la GPU da
+ * el mismo resultado que la CPU; con 0 se usa la división entera. Se puede cambiar con -DBC45_PRECISE=0 al compilar el shader.
+ * El alfa de BC3 usa SIEMPRE la división entera (igual que bcdec_bc3). */
+#ifndef BC45_PRECISE
+#define BC45_PRECISE 1
+#endif
+
 /* Paleta de 8 valores del bloque de alfa/canal (BC3 alfa, BC4, cada canal de BC5) que empieza en la palabra w0 */
-void bc_alpha_palette(uint w0) {
+void bc_alpha_palette(uint w0, bool precise) {
    uint a0 = src[w0] & 0xffu;
    uint a1 = (src[w0] >> 8u) & 0xffu;
    apal[0] = a0;
    apal[1] = a1;
    if (a0 > a1) {
-      apal[2] = (6u * a0 + a1) / 7u;
-      apal[3] = (5u * a0 + 2u * a1) / 7u;
-      apal[4] = (4u * a0 + 3u * a1) / 7u;
-      apal[5] = (3u * a0 + 4u * a1) / 7u;
-      apal[6] = (2u * a0 + 5u * a1) / 7u;
-      apal[7] = (a0 + 6u * a1) / 7u;
+      if (precise) {
+         apal[2] = (56173u * a0 + 9363u * a1 + 32768u) >> 16u;
+         apal[3] = (46812u * a0 + 18724u * a1 + 32768u) >> 16u;
+         apal[4] = (37450u * a0 + 28086u * a1 + 32768u) >> 16u;
+         apal[5] = (28086u * a0 + 37450u * a1 + 32768u) >> 16u;
+         apal[6] = (18724u * a0 + 46812u * a1 + 32768u) >> 16u;
+         apal[7] = (9363u * a0 + 56173u * a1 + 32768u) >> 16u;
+      } else {
+         apal[2] = (6u * a0 + a1) / 7u;
+         apal[3] = (5u * a0 + 2u * a1) / 7u;
+         apal[4] = (4u * a0 + 3u * a1) / 7u;
+         apal[5] = (3u * a0 + 4u * a1) / 7u;
+         apal[6] = (2u * a0 + 5u * a1) / 7u;
+         apal[7] = (a0 + 6u * a1) / 7u;
+      }
    } else {
-      apal[2] = (4u * a0 + a1) / 5u;
-      apal[3] = (3u * a0 + 2u * a1) / 5u;
-      apal[4] = (2u * a0 + 3u * a1) / 5u;
-      apal[5] = (a0 + 4u * a1) / 5u;
+      if (precise) {
+         apal[2] = (52429u * a0 + 13107u * a1 + 32768u) >> 16u;
+         apal[3] = (39321u * a0 + 26215u * a1 + 32768u) >> 16u;
+         apal[4] = (26215u * a0 + 39321u * a1 + 32768u) >> 16u;
+         apal[5] = (13107u * a0 + 52429u * a1 + 32768u) >> 16u;
+      } else {
+         apal[2] = (4u * a0 + a1) / 5u;
+         apal[3] = (3u * a0 + 2u * a1) / 5u;
+         apal[4] = (2u * a0 + 3u * a1) / 5u;
+         apal[5] = (a0 + 4u * a1) / 5u;
+      }
       apal[6] = 0u;
       apal[7] = 255u;
    }
@@ -408,7 +431,7 @@ void decode_bc2(uint w0) {
 /* BC3: bloque de alfa suave (2 palabras) + bloque de color */
 void decode_bc3(uint w0) {
    bc_color_block_opaque(w0 + 2u);
-   bc_alpha_palette(w0);
+   bc_alpha_palette(w0, false);
    for (uint i = 0u; i < 16u; i++) {
       uint a = apal[bc_alpha_index(w0, i)];
       texel[i] = (texel[i] & 0x00ffffffu) | (a << 24u);
@@ -417,7 +440,7 @@ void decode_bc3(uint w0) {
 
 /* BC4: un canal, replicado en R, G y B (igual que wrapper_bcdec.c) */
 void decode_bc4(uint w0) {
-   bc_alpha_palette(w0);
+   bc_alpha_palette(w0, BC45_PRECISE != 0);
    for (uint i = 0u; i < 16u; i++) {
       uint v = apal[bc_alpha_index(w0, i)];
       texel[i] = 0xff000000u | (v << 16u) | (v << 8u) | v;
@@ -426,10 +449,10 @@ void decode_bc4(uint w0) {
 
 /* BC5: dos canales -> R, G */
 void decode_bc5(uint w0) {
-   bc_alpha_palette(w0);
+   bc_alpha_palette(w0, BC45_PRECISE != 0);
    for (uint i = 0u; i < 16u; i++)
       texel[i] = 0xff000000u | apal[bc_alpha_index(w0, i)];
-   bc_alpha_palette(w0 + 2u);
+   bc_alpha_palette(w0 + 2u, BC45_PRECISE != 0);
    for (uint i = 0u; i < 16u; i++)
       texel[i] |= apal[bc_alpha_index(w0 + 2u, i)] << 8u;
 }
