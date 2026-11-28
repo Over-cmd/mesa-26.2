@@ -348,47 +348,44 @@ uint apal[8];
 #define BC45_PRECISE 1
 #endif
 
- /* Paleta de 8 valores del bloque de alfa/canal (BC3 alfa, BC4, cada canal de BC5) que empieza en la palabra w0 */
--void bc_alpha_palette(uint w0, bool precise) {
-+void bc_alpha_palette(uint w0, bool use_precise) {
-    uint a0 = src[w0] & 0xffu;
-    uint a1 = (src[w0] >> 8u) & 0xffu;
-    apal[0] = a0;
-    apal[1] = a1;
-    if (a0 > a1) {
--      if (precise) {
-+      if (use_precise) {
-          apal[2] = (56173u * a0 + 9363u * a1 + 32768u) >> 16u;
-          apal[3] = (46812u * a0 + 18724u * a1 + 32768u) >> 16u;
-          apal[4] = (37450u * a0 + 28086u * a1 + 32768u) >> 16u;
-          apal[5] = (28086u * a0 + 37450u * a1 + 32768u) >> 16u;
-          apal[6] = (18724u * a0 + 46812u * a1 + 32768u) >> 16u;
-          apal[7] = (9363u * a0 + 56173u * a1 + 32768u) >> 16u;
-+      } else {
-          apal[2] = (6u * a0 + a1) / 7u;
-          apal[3] = (5u * a0 + 2u * a1) / 7u;
-          apal[4] = (4u * a0 + 3u * a1) / 7u;
-          apal[5] = (3u * a0 + 4u * a1) / 7u;
-          apal[6] = (2u * a0 + 5u * a1) / 7u;
-          apal[7] = (a0 + 6u * a1) / 7u;
-       }
-    } else {
--      if (precise) {
-+      if (use_precise) {
-          apal[2] = (52429u * a0 + 13107u * a1 + 32768u) >> 16u;
-          apal[3] = (39321u * a0 + 26215u * a1 + 32768u) >> 16u;
-          apal[4] = (26215u * a0 + 39321u * a1 + 32768u) >> 16u;
-          apal[5] = (13107u * a0 + 52429u * a1 + 32768u) >> 16u;
-+      } else {
-          apal[2] = (4u * a0 + a1) / 5u;
-          apal[3] = (3u * a0 + 2u * a1) / 5u;
-          apal[4] = (2u * a0 + 3u * a1) / 5u;
-          apal[5] = (a0 + 4u * a1) / 5u;
-       }
-       apal[6] = 0u;
-       apal[7] = 255u;
-    }
- }
+/* Paleta de 8 valores del bloque de alfa/canal (BC3 alfa, BC4, cada canal de BC5) que empieza en la palabra w0 */
+void bc_alpha_palette(uint w0, bool use_precise) {
+   uint a0 = src[w0] & 0xffu;
+   uint a1 = (src[w0] >> 8u) & 0xffu;
+   apal[0] = a0;
+   apal[1] = a1;
+   if (a0 > a1) {
+      if (use_precise) {
+         apal[2] = (56173u * a0 + 9363u * a1 + 32768u) >> 16u;
+         apal[3] = (46812u * a0 + 18724u * a1 + 32768u) >> 16u;
+         apal[4] = (37450u * a0 + 28086u * a1 + 32768u) >> 16u;
+         apal[5] = (28086u * a0 + 37450u * a1 + 32768u) >> 16u;
+         apal[6] = (18724u * a0 + 46812u * a1 + 32768u) >> 16u;
+         apal[7] = (9363u * a0 + 56173u * a1 + 32768u) >> 16u;
+      } else {
+         apal[2] = (6u * a0 + a1) / 7u;
+         apal[3] = (5u * a0 + 2u * a1) / 7u;
+         apal[4] = (4u * a0 + 3u * a1) / 7u;
+         apal[5] = (3u * a0 + 4u * a1) / 7u;
+         apal[6] = (2u * a0 + 5u * a1) / 7u;
+         apal[7] = (a0 + 6u * a1) / 7u;
+      }
+   } else {
+      if (use_precise) {
+         apal[2] = (52429u * a0 + 13107u * a1 + 32768u) >> 16u;
+         apal[3] = (39321u * a0 + 26215u * a1 + 32768u) >> 16u;
+         apal[4] = (26215u * a0 + 39321u * a1 + 32768u) >> 16u;
+         apal[5] = (13107u * a0 + 52429u * a1 + 32768u) >> 16u;
+      } else {
+         apal[2] = (4u * a0 + a1) / 5u;
+         apal[3] = (3u * a0 + 2u * a1) / 5u;
+         apal[4] = (2u * a0 + 3u * a1) / 5u;
+         apal[5] = (a0 + 4u * a1) / 5u;
+      }
+      apal[6] = 0u;
+      apal[7] = 255u;
+   }
+}
 
 /* Índice de 3 bits del texel k (0..15, fila-mayor); los índices empiezan en el bit 16 del bloque de 64 bits */
 uint bc_alpha_index(uint w0, uint k) {
