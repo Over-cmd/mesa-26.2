@@ -355,7 +355,7 @@ void bc_alpha_palette(uint w0, bool precise) {
    apal[0] = a0;
    apal[1] = a1;
    if (a0 > a1) {
-      if (precise) {
+      if (use_precise) {
          apal[2] = (56173u * a0 + 9363u * a1 + 32768u) >> 16u;
          apal[3] = (46812u * a0 + 18724u * a1 + 32768u) >> 16u;
          apal[4] = (37450u * a0 + 28086u * a1 + 32768u) >> 16u;
@@ -371,7 +371,7 @@ void bc_alpha_palette(uint w0, bool precise) {
          apal[7] = (a0 + 6u * a1) / 7u;
       }
    } else {
-      if (precise) {
+      if (use_precise) {
          apal[2] = (52429u * a0 + 13107u * a1 + 32768u) >> 16u;
          apal[3] = (39321u * a0 + 26215u * a1 + 32768u) >> 16u;
          apal[4] = (26215u * a0 + 39321u * a1 + 32768u) >> 16u;
